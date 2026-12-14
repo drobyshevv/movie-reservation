@@ -37,7 +37,7 @@ func (h *MovieHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp := dto.MovieResponse{}
+	resp := dto.MovieWithGenresResponse{}
 	resp.FromModel(*result)
 
 	w.Header().Set("Content-Type", "application/json")

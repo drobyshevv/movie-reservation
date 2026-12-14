@@ -7,9 +7,8 @@ import (
 	"time"
 
 	"github.com/drobyshevv/movie-reservation/internal/adapter/postgres"
-	"github.com/drobyshevv/movie-reservation/internal/domain"
 	errs "github.com/drobyshevv/movie-reservation/internal/errors"
-	movieuc "github.com/drobyshevv/movie-reservation/internal/usecase/movies"
+	"github.com/drobyshevv/movie-reservation/internal/models"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -26,54 +25,81 @@ func NewMovieRepository(pool *pgxpool.Pool) *MovieRepository {
 	}
 }
 
-func (r *MovieRepository) List(ctx context.Context) ([]domain.Movie, error) {
+func (r *MovieRepository) List(ctx context.Context) ([]models.MovieWithGenres, error) {
 	const op = "postgres.movies.List"
 
 	query := `
-	SELECT 
-		id, 
-		title, 
-		description, 
-		duration,
-		created_at 
-	FROM movies`
+	SELECT
+		m.id,
+		m.title,
+		m.description,
+		m.duration,
+		m.created_at,
+		g.id AS genre_id,
+		g.type AS genre_type
+	FROM movies m
+	LEFT JOIN movie_genre mg ON mg.movie_id = m.id
+	LEFT JOIN genres g ON g.id = mg.genre_id
+	ORDER BY m.id
+	`
 
 	rows, err := r.pool.Query(ctx, query)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", op, err)
+		return nil, fmt.Errorf("%s: query: %w", op, err)
 	}
 	defer rows.Close()
 
-	movies := []domain.Movie{}
+	movies := make([]models.MovieWithGenres, 0)
+	movieIndexes := make(map[int64]int)
+
 	for rows.Next() {
-		var movieID int64
-		var title string
-		var description *string
-		var duration int32
-		var createdAt time.Time
+		var (
+			id          int64
+			title       string
+			description *string
+			duration    int32
+			createdAt   time.Time
+			genreID     *int64
+			genreType   *string
+		)
+
 		if err := rows.Scan(
-			&movieID,
+			&id,
 			&title,
 			&description,
 			&duration,
 			&createdAt,
+			&genreID,
+			&genreType,
 		); err != nil {
 			return nil, fmt.Errorf("%s: scan: %w", op, err)
 		}
 
-		movie, err := domain.RestoreMovie(
-			movieID,
-			title,
-			description,
-			duration,
-			createdAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("%s: restore: %w", op, err)
+		index, exists := movieIndexes[id]
+		if !exists {
+			movies = append(movies, models.MovieWithGenres{
+				Movie: models.Movie{
+					ID:          id,
+					Title:       title,
+					Description: description,
+					Duration:    duration,
+					CreatedAt:   createdAt,
+				},
+				Genres: make([]models.Genre, 0),
+			})
+
+			index = len(movies) - 1
+			movieIndexes[id] = index
 		}
 
-		movies = append(movies, movie)
+		if genreID != nil && genreType != nil {
+			movies[index].Genres = append(movies[index].Genres, models.Genre{
+				ID:        *genreID,
+				TypeGenre: *genreType,
+			})
+		}
 	}
+
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%s: iterate rows: %w", op, err)
 	}
@@ -81,57 +107,95 @@ func (r *MovieRepository) List(ctx context.Context) ([]domain.Movie, error) {
 	return movies, nil
 }
 
-func (r *MovieRepository) Get(ctx context.Context, id int64) (*domain.Movie, error) {
+func (r *MovieRepository) Get(
+	ctx context.Context,
+	movieID int64,
+) (*models.MovieWithGenres, error) {
 	const op = "postgres.movies.Get"
 
 	query := `
-	SELECT 
-		id, 
-		title, 
-		description, 
-		duration, 
-		created_at 
-	FROM movies
-	WHERE id = $1
+	SELECT
+		m.id,
+		m.title,
+		m.description,
+		m.duration,
+		m.created_at,
+		g.id AS genre_id,
+		g.type AS genre_type
+	FROM movies m
+	LEFT JOIN movie_genre mg ON mg.movie_id = m.id
+	LEFT JOIN genres g ON g.id = mg.genre_id
+	WHERE m.id = $1
 	`
 
-	var (
-		movieID     int64
-		title       string
-		description *string
-		duration    int32
-		createdAt   time.Time
-	)
-
-	err := r.pool.QueryRow(ctx, query, id).Scan(
-		&movieID,
-		&title,
-		&description,
-		&duration,
-		&createdAt,
-	)
+	rows, err := r.pool.Query(ctx, query, movieID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("%s: %w", op, errs.ErrMovieNotFound)
 		}
-		return nil, fmt.Errorf("%s: %w", op, err)
+		return nil, fmt.Errorf("%s: query: %w", op, err)
+	}
+	defer rows.Close()
+
+	result := models.MovieWithGenres{
+		Genres: make([]models.Genre, 0),
+	}
+	var movieLoaded bool
+
+	for rows.Next() {
+		var (
+			id          int64
+			title       string
+			description *string
+			duration    int32
+			createdAt   time.Time
+			genreID     *int64
+			genreType   *string
+		)
+
+		if err := rows.Scan(
+			&id,
+			&title,
+			&description,
+			&duration,
+			&createdAt,
+			&genreID,
+			&genreType,
+		); err != nil {
+			return nil, fmt.Errorf("%s: scan: %w", op, err)
+		}
+
+		if !movieLoaded {
+			result.Movie = models.Movie{
+				ID:          id,
+				Title:       title,
+				Description: description,
+				Duration:    duration,
+				CreatedAt:   createdAt,
+			}
+			movieLoaded = true
+		}
+
+		if genreID != nil && genreType != nil {
+			result.Genres = append(result.Genres, models.Genre{
+				ID:        *genreID,
+				TypeGenre: *genreType,
+			})
+		}
 	}
 
-	movie, err := domain.RestoreMovie(
-		movieID,
-		title,
-		description,
-		duration,
-		createdAt,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("%s: restore: %w", op, err)
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%s: rows: %w", op, err)
 	}
 
-	return &movie, nil
+	if !movieLoaded {
+		return nil, errs.ErrMovieNotFound
+	}
+
+	return &result, nil
 }
 
-func (r *MovieRepository) Create(ctx context.Context, movie domain.Movie) (*domain.Movie, error) {
+func (r *MovieRepository) Create(ctx context.Context, movie models.CreateMovieInput) (*models.Movie, error) {
 	const op = "postgres.movies.Create"
 
 	query := `
@@ -151,9 +215,9 @@ func (r *MovieRepository) Create(ctx context.Context, movie domain.Movie) (*doma
 	err := r.pool.QueryRow(
 		ctx,
 		query,
-		movie.Title(),
-		movie.Description(),
-		movie.Duration(),
+		movie.Title,
+		movie.Description,
+		movie.Duration,
 	).Scan(
 		&movieID,
 		&title,
@@ -165,22 +229,19 @@ func (r *MovieRepository) Create(ctx context.Context, movie domain.Movie) (*doma
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 
-	movieOutput, err := domain.RestoreMovie(
-		movieID,
-		title,
-		description,
-		duration,
-		createdAt,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("%s: restore: %w", op, err)
+	movieOutput := models.Movie{
+		ID:          movieID,
+		Title:       title,
+		Description: description,
+		Duration:    duration,
+		CreatedAt:   createdAt,
 	}
 
 	return &movieOutput, nil
 }
 
-func (r *MovieRepository) Update(ctx context.Context, id int64, updateFn func(*domain.Movie) error) (*domain.Movie, error) {
-	return postgres.RunInTxWithResult(ctx, r.pool, func(tx pgx.Tx) (*domain.Movie, error) {
+func (r *MovieRepository) Update(ctx context.Context, id int64, updateFn func(*models.Movie) error) (*models.Movie, error) {
+	return postgres.RunInTxWithResult(ctx, r.pool, func(tx pgx.Tx) (*models.Movie, error) {
 		const op = "postgres.movies.Update"
 
 		var (
@@ -235,15 +296,12 @@ func (r *MovieRepository) Update(ctx context.Context, id int64, updateFn func(*d
 			return nil, fmt.Errorf("%s: : %w", op, errs.ErrMovieHasNonCancelledSessions)
 		}
 
-		movie, err := domain.RestoreMovie(
-			movieID,
-			title,
-			description,
-			duration,
-			createdAt,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("%s: restore: %w", op, err)
+		movie := models.Movie{
+			ID:          movieID,
+			Title:       title,
+			Description: description,
+			Duration:    duration,
+			CreatedAt:   createdAt,
 		}
 
 		err = updateFn(&movie)
@@ -260,10 +318,10 @@ func (r *MovieRepository) Update(ctx context.Context, id int64, updateFn func(*d
 				duration = $3
 			WHERE id = $4	
 			`,
-			movie.Title(),
-			movie.Description(),
-			movie.Duration(),
-			movie.ID(),
+			movie.Title,
+			movie.Description,
+			movie.Duration,
+			movie.ID,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("%s: update movie: %w", op, err)
@@ -326,100 +384,6 @@ func (r *MovieRepository) Delete(ctx context.Context, id int64) error {
 		}
 		return nil
 	})
-}
-
-func (r *MovieRepository) GetWithGenres(
-	ctx context.Context,
-	movieID int64,
-) (*movieuc.MovieWithGenres, error) {
-	const op = "postgres.movies.GetWithGenres"
-
-	query := `
-	SELECT
-		m.id,
-		m.title,
-		m.description,
-		m.duration,
-		m.created_at,
-		g.id AS genre_id,
-		g.type AS genre_type
-	FROM movies m
-	LEFT JOIN movie_genre mg ON mg.movie_id = m.id
-	LEFT JOIN genres g ON g.id = mg.genre_id
-	WHERE m.id = $1
-	`
-
-	rows, err := r.pool.Query(ctx, query, movieID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("%s: %w", op, errs.ErrMovieNotFound)
-		}
-		return nil, fmt.Errorf("%s: query: %w", op, err)
-	}
-	defer rows.Close()
-
-	var result movieuc.MovieWithGenres
-	var movieLoaded bool
-
-	for rows.Next() {
-		var (
-			id          int64
-			title       string
-			description *string
-			duration    int32
-			createdAt   time.Time
-			genreID     *int64
-			genreType   *string
-		)
-
-		if err := rows.Scan(
-			&id,
-			&title,
-			&description,
-			&duration,
-			&createdAt,
-			&genreID,
-			&genreType,
-		); err != nil {
-			return nil, fmt.Errorf("%s: scan: %w", op, err)
-		}
-
-		if !movieLoaded {
-			movie, err := domain.RestoreMovie(
-				id,
-				title,
-				description,
-				duration,
-				createdAt,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("%s: restore movie: %w", op, err)
-			}
-
-			result.Movie = movie
-			result.Genres = make([]domain.Genre, 0)
-			movieLoaded = true
-		}
-
-		if genreID != nil && genreType != nil {
-			genre, err := domain.RestoreGenre(*genreID, *genreType)
-			if err != nil {
-				return nil, fmt.Errorf("%s: restore genre: %w", op, err)
-			}
-
-			result.Genres = append(result.Genres, genre)
-		}
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("%s: rows: %w", op, err)
-	}
-
-	if !movieLoaded {
-		return nil, errs.ErrMovieNotFound
-	}
-
-	return &result, nil
 }
 
 func (r *MovieRepository) CreateMovieGenre(ctx context.Context, movieID int64, genreID int64) error {

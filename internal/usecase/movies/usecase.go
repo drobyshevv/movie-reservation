@@ -4,7 +4,7 @@ import (
 	"context"
 	"io"
 
-	"github.com/drobyshevv/movie-reservation/internal/domain"
+	"github.com/drobyshevv/movie-reservation/internal/models"
 	"github.com/google/uuid"
 )
 
@@ -21,13 +21,12 @@ func NewMovieUseCase(repository MovieRepository, storage MovieStorage) *MovieUse
 }
 
 type MovieRepository interface {
-	List(ctx context.Context) ([]domain.Movie, error)
-	Get(ctx context.Context, id int64) (*domain.Movie, error)
-	Create(ctx context.Context, movie domain.Movie) (*domain.Movie, error)
-	Update(ctx context.Context, id int64, updateFn func(*domain.Movie) error) (*domain.Movie, error)
+	List(ctx context.Context) ([]models.MovieWithGenres, error)
+	Get(ctx context.Context, id int64) (*models.MovieWithGenres, error)
+	Create(ctx context.Context, movie models.CreateMovieInput) (*models.Movie, error)
+	Update(ctx context.Context, id int64, updateFn func(*models.Movie) error) (*models.Movie, error)
 	Delete(ctx context.Context, id int64) error
 
-	GetWithGenres(ctx context.Context, id int64) (*MovieWithGenres, error)
 	CreateMovieGenre(ctx context.Context, movieID int64, genreID int64) error
 	DeleteMovieGenre(ctx context.Context, movieID int64, genreID int64) error
 

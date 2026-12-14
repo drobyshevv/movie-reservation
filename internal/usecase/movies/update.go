@@ -4,24 +4,31 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/drobyshevv/movie-reservation/internal/domain"
+	errs "github.com/drobyshevv/movie-reservation/internal/errors"
+	"github.com/drobyshevv/movie-reservation/internal/models"
 )
 
-func (u *MovieUseCase) Update(ctx context.Context, id int64, input UpdateMovieInput) (*domain.Movie, error) {
+func (u *MovieUseCase) Update(ctx context.Context, id int64, input models.UpdateMovieInput) (*models.Movie, error) {
 	const op = "usecase.movie.Update"
 
-	movieOutput, err := u.repository.Update(ctx, id, func(m *domain.Movie) error {
+	movieOutput, err := u.repository.Update(ctx, id, func(m *models.Movie) error {
 		if input.Title != nil {
-			if err := m.ChangeTitle(*input.Title); err != nil {
-				return fmt.Errorf("%s: %w", op, err)
+			if *input.Title != "" {
+				m.Title = *input.Title
+			} else {
+				return fmt.Errorf("%s: %w", op, errs.ErrEmptyMovieTitle)
 			}
 		}
+
 		if input.Description != nil {
-			m.ChangeDescription(input.Description)
+			m.Description = input.Description
 		}
+
 		if input.Duration != nil {
-			if err := m.ChangeDuration(*input.Duration); err != nil {
-				return fmt.Errorf("%s: %w", op, err)
+			if *input.Duration >= 0 {
+				m.Duration = *input.Duration
+			} else {
+				return fmt.Errorf("%s: %w", op, errs.ErrInvalidMovieDuration)
 			}
 		}
 		return nil

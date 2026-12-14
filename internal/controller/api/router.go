@@ -66,7 +66,6 @@ func NewRouter(
 			r.Get("", movieHandler.Get)
 			r.Patch("", movieHandler.Patch)
 			r.Delete("", movieHandler.Delete)
-			r.Get("/genres", movieHandler.GetMovieGenre)
 			r.Post("/genres/{genre_id}", movieHandler.PostMovieGenre)
 			r.Delete("/genres/{genre_id}", movieHandler.DeleteMovieGenre)
 
